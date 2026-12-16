@@ -167,23 +167,22 @@ export async function batteryToWheel(tx: Tx): Promise<Answer> {
 
 export async function propulsionSinglePoints(tx: Tx): Promise<Answer> {
   // Two stages (docs/optimisation-backlog.md). A failure only spreads along dependencies, so a part can only
-  // stop all four wheels if it is in the requirement chain of every tyre: the reverse walk finds those few
-  // candidates first, and the forward failure reasoning (about 15 ms per part, however little it reaches)
-  // then runs for them alone instead of for every part.
+  // stop all four wheels if every tyre's drive torque relies on it: the reverse walk finds those few
+  // candidates first, and the forward failure reasoning then runs for them alone instead of for every part.
   let found = await tx.docs<Doc>(`
         match
-          $t isa tyre;
-          let $c, $f, $start, $g in requirement_steps($t);
+          $t isa tyre; $dt isa vehicle-function, has function-name "drive torque";
+          let $start, $g in function_requirements($t, $dt);
         select $t, $start;
         distinct;
         reduce $needed-by = count groupby $start;
         match $needed-by == 4;
-          let $p1, $g1, $t1, $f1 in lost_steps($start);
+          let $t1, $f1 in losses($start);
           $t1 isa tyre; $f1 has function-name "drive torque";
         reduce $tyres = count groupby $start;
         match $tyres == 4;
         fetch { "id": $start.component-id, "name": $start.name };
-    `, "parts needed by all four tyres whose loss takes drive torque from all four (requirement_steps, then lost_steps)",
+    `, "parts every tyre's drive torque relies on whose loss takes drive torque from all four (function_requirements, then losses)",
   true);
   found = sortBy(found, (f) => f.name);
   return { summary: `${found.length} parts whose failure alone loses drive torque at all four wheels`,

@@ -35,53 +35,91 @@ fun system_components($s: system) -> { component }:
 
 # Failure impact, function by function (docs/dependency-semantics.md, C1). When $start fails, all its functions
 # are lost; each dependency then applies its effects. Two functions call each other:
-#   lost_steps      the dependent's function is LOST
-#   degraded_steps  the dependent's function is DEGRADED
-# Each returns the steps (provider, its function, dependent, its function). A function reached both ways is
-# lost (callers apply that). Fallbacks: a backup counts unless it is the failed part itself, or the failure takes
-# away one of the backup's functions through dependencies that have no fallback of their own (hard_losses below:
-# a shared cause, such as the charge port feeding both DC charging and its backup, the on-board charger, or the
-# 12 V supply behind both the park lock and the electric parking brake). The tests compare every failure with an
-# exact oracle, which checks this rule is sufficient for the data.
+#   losses        the dependent's function is LOST
+#   degradations  the dependent's function is DEGRADED
+# Each returns (component, function) pairs. lost_steps and degraded_steps return the same results as steps
+# (provider, its function, dependent, its function), to show why. Recursing over pairs keeps the tables small:
+# over steps, the same function reached from several providers multiplies every later step.
+# A function reached both ways is lost (callers apply that). Fallbacks: a backup counts unless it is the failed
+# part itself, or the failure takes away one of the backup's functions through dependencies that have no
+# fallback of their own (hard_losses below: a shared cause, such as the charge port feeding both DC charging and
+# its backup, the on-board charger, or the 12 V supply behind both the park lock and the electric parking
+# brake). The tests compare every failure with an exact oracle, which checks this rule is sufficient for the
+# data.
 
 # Functions the failure of $start takes away for certain: through "lost" dependencies that no fallback covers.
-# It never consults fallbacks, so lost_steps and degraded_steps can use it inside a negation.
+# It never consults fallbacks, so the functions below can use it inside a negation.
 fun hard_losses($start: component) -> { component, vehicle-function }:
   match
-    $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has loss-effect "lost";
+    { $d isa dependency (provider: $start, required-function: $g, dependent: $c, affected-function: $f), has loss-effect "lost"; }
+    or { let $p, $g in hard_losses($start);
+         $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has loss-effect "lost"; };
     not { fallback (protected: $d); };
-    { $p is $start; } or { let $p, $g in hard_losses($start); };
   return { $c, $f };
 
 # Lost when the required function is lost and nothing takes over, or when it is degraded and the dependency
 # says that degradation is enough to lose the function.
-fun lost_steps($start: component) -> { component, vehicle-function, component, vehicle-function }:
+fun losses($start: component) -> { component, vehicle-function }:
   match
-    $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f);
     {
+      { $p is $start; $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); }
+      or { let $p, $g in losses($start);
+           $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); };
       $d has loss-effect "lost";
       not { fallback (protected: $d, backup: $b); not { $b is $start; };
             not { let $b, $bf in hard_losses($start); }; };
-      { $p is $start; } or { let $p0, $g0, $p, $g in lost_steps($start); };
     } or {
-      $d has degradation-effect "lost";
-      let $p1, $g1, $p, $g in degraded_steps($start);
+      let $p, $g in degradations($start);
+      $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has degradation-effect "lost";
     };
-  return { $p, $g, $c, $f };
+  return { $c, $f };
 
 # Degraded when the required function is lost but the dependency only degrades (or a backup takes over),
 # or when the required function is degraded and the dependency passes that on.
-fun degraded_steps($start: component) -> { component, vehicle-function, component, vehicle-function }:
+fun degradations($start: component) -> { component, vehicle-function }:
   match
-    $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f);
     {
+      { $p is $start; $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); }
+      or { let $p, $g in losses($start);
+           $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); };
       { $d has loss-effect "degraded"; }
       or { $d has loss-effect "lost"; fallback (protected: $d, backup: $b); not { $b is $start; };
            not { let $b, $bf in hard_losses($start); }; };
-      { $p is $start; } or { let $p0, $g0, $p, $g in lost_steps($start); };
     } or {
-      $d has degradation-effect "degraded";
-      let $p1, $g1, $p, $g in degraded_steps($start);
+      let $p, $g in degradations($start);
+      $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has degradation-effect "degraded";
+    };
+  return { $c, $f };
+
+# The steps behind losses: the same rules, applied once to edges out of the failed part or a lost or degraded function.
+fun lost_steps($start: component) -> { component, vehicle-function, component, vehicle-function }:
+  match
+    {
+      { $p is $start; $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); }
+      or { let $p, $g in losses($start);
+           $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); };
+      $d has loss-effect "lost";
+      not { fallback (protected: $d, backup: $b); not { $b is $start; };
+            not { let $b, $bf in hard_losses($start); }; };
+    } or {
+      let $p, $g in degradations($start);
+      $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has degradation-effect "lost";
+    };
+  return { $p, $g, $c, $f };
+
+# The steps behind degradations.
+fun degraded_steps($start: component) -> { component, vehicle-function, component, vehicle-function }:
+  match
+    {
+      { $p is $start; $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); }
+      or { let $p, $g in losses($start);
+           $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f); };
+      { $d has loss-effect "degraded"; }
+      or { $d has loss-effect "lost"; fallback (protected: $d, backup: $b); not { $b is $start; };
+           not { let $b, $bf in hard_losses($start); }; };
+    } or {
+      let $p, $g in degradations($start);
+      $d isa dependency (provider: $p, required-function: $g, dependent: $c, affected-function: $f), has degradation-effect "degraded";
     };
   return { $p, $g, $c, $f };
 
@@ -92,3 +130,10 @@ fun requirement_steps($end: component) -> { component, vehicle-function, compone
     dependency (dependent: $c, affected-function: $f, provider: $p, required-function: $g);
     { $c is $end; } or { let $c0, $f0, $c, $f in requirement_steps($end); };
   return { $c, $f, $p, $g };
+
+# Every (provider, function) that $fn on $end relies on, directly or indirectly.
+fun function_requirements($end: component, $fn: vehicle-function) -> { component, vehicle-function }:
+  match
+    { $c is $end; $f is $fn; } or { let $c, $f in function_requirements($end, $fn); };
+    dependency (dependent: $c, affected-function: $f, provider: $p, required-function: $g);
+  return { $p, $g };
