@@ -258,7 +258,7 @@ export const QUESTIONS: Record<string, Question> = {
   "propulsion-single-points": ["Which single failures stop all propulsion?", "Function-level failure reasoning",
     "Walks back from the four tyres to find the parts every wheel's drive needs, then runs the "
     + "failure reasoning for each of those and keeps the parts whose loss alone takes drive torque "
-    + "from all four wheels. The heaviest question: about a second.", propulsionSinglePoints],
+    + "from all four wheels. The heaviest question.", propulsionSinglePoints],
 };
 
 export function questionList(): QuestionMeta[] {
